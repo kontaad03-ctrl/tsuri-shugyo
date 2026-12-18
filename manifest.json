@@ -1,0 +1,19 @@
+{
+  "name": "釣り修行",
+  "short_name": "釣り修行",
+  "description": "潮と天気を見て仮説を立て、釣行結果と振り返りを記録する釣り修行アプリ",
+  "lang": "ja",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1d4e6b",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>釣り修行</title>
+<meta name="description" content="潮と天気を見て仮説を立て、釣行結果と振り返りを記録する釣り修行アプリ">
+<meta name="theme-color" content="#1d4e6b">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="app-header">
+  <div class="header-inner">
+    <span class="header-mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" width="30" height="30"><path d="M4 30c5-4 10-4 15 0s10 4 15 0 8-3 10-1" fill="none" stroke="#1d4e6b" stroke-width="3" stroke-linecap="round"/><path d="M8 22c6-7 14-10 22-8l8-6-2 10 2 10-8-6c-8 2-16-1-22-8z" fill="#1d4e6b"/><circle cx="17" cy="19" r="2" fill="#fff"/></svg>
+    </span>
+    <div>
+      <h1>釣り修行</h1>
+      <p class="header-sub">仮説 → 結果 → 振り返り</p>
+    </div>
+    <span id="backupBadge" class="backup-badge" title="バックアップ状態">—</span>
+  </div>
+</header>
+
+<main id="main">
+  <!-- 今日：条件と仮説 -->
+  <section id="tab-today" class="tab-panel">
+    <div class="card">
+      <h2><span class="step">1</span>地点を選ぶ</h2>
+      <div class="row">
+        <label class="field grow">
+          <span>都道府県</span>
+          <select id="prefSelect"></select>
+        </label>
+        <label class="field grow2">
+          <span>潮汐地点</span>
+          <select id="stationSelect"></select>
+        </label>
+      </div>
+      <label class="field">
+        <span>地点名で探す（全国）</span>
+        <input id="stationSearch" type="search" placeholder="例：青森、深浦、能代" autocomplete="off">
+      </label>
+      <div id="stationSearchResults" class="search-results"></div>
+      <p id="stationInfo" class="note"></p>
+    </div>
+
+    <div class="card">
+      <h2><span class="step">2</span>潮と天気を見る</h2>
+      <div id="dayTabs" class="day-tabs" role="tablist"></div>
+      <div id="tideSummary" class="tide-summary">潮汐を読み込んでいます…</div>
+      <div class="tide-chart-wrap">
+        <div id="tideChart" class="tide-chart" aria-label="7日分の潮汐グラフ（横スクロールできます）"></div>
+      </div>
+      <div class="row between">
+        <button id="scrollNowBtn" type="button" class="btn small">今の位置へ</button>
+        <span class="note">グラフは横スクロールできます（日またぎ対応）</span>
+      </div>
+      <div id="avgRange" class="avg-range"></div>
+      <div id="weatherBox" class="weather-box">天気を読み込んでいます…</div>
+      <div id="safetyBox"></div>
+      <p class="source" id="conditionSource"></p>
+    </div>
+
+    <div class="card">
+      <h2><span class="step">3</span>仮説を書く</h2>
+      <label class="field">
+        <span>釣行日</span>
+        <input id="tripDate" type="date">
+      </label>
+      <label class="field">
+        <span>釣り場名（自由記入）</span>
+        <input id="tripPlace" type="text" placeholder="例：夏泊半島・先端の堤防" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>釣法</span>
+        <select id="tripMethod"></select>
+      </label>
+      <fieldset class="field">
+        <legend>狙う魚種</legend>
+        <div id="speciesChecks" class="chip-checks"></div>
+      </fieldset>
+      <label class="field">
+        <span>仮説（なぜその場所・その時間か）</span>
+        <textarea id="tripHypothesis" rows="4" placeholder="例：19時頃の下げ始め＋夕マヅメで、先端の流れのヨレにアジが付くはず"></textarea>
+      </label>
+      <button id="saveHypothesisBtn" type="button" class="btn primary big">仮説を保存する</button>
+      <p class="note">保存すると、その日の潮名・干満差・天気の要点も一緒に記録されます。</p>
+    </div>
+  </section>
+
+  <!-- 記録 -->
+  <section id="tab-records" class="tab-panel" hidden>
+    <div class="card">
+      <h2>釣行記録</h2>
+      <div id="recordList" class="record-list"></div>
+    </div>
+    <div id="recordDetail"></div>
+  </section>
+
+  <!-- 集計 -->
+  <section id="tab-stats" class="tab-panel" hidden>
+    <div class="card">
+      <h2>集計</h2>
+      <div id="statsBox"></div>
+    </div>
+  </section>
+
+  <!-- 学習 -->
+  <section id="tab-learn" class="tab-panel" hidden>
+    <div class="card learn" id="learnBox"></div>
+  </section>
+
+  <!-- 設定・バックアップ -->
+  <section id="tab-settings" class="tab-panel" hidden>
+    <div class="card">
+      <h2>自動バックアップ</h2>
+      <p class="note">記録を保存するたびに、非公開GitHubリポジトリへ自動でバックアップします。オフラインのときは端末にためておき、電波が戻ったら自動で送ります。写真は長辺1280pxに縮小して一緒に送ります。</p>
+      <label class="check-row">
+        <input id="backupEnabled" type="checkbox">
+        <span>自動バックアップを有効にする</span>
+      </label>
+      <label class="field">
+        <span>バックアップ先リポジトリ（所有者/リポジトリ名）</span>
+        <input id="backupRepo" type="text" placeholder="kontaad03-ctrl/tsuri-shugyo-data" autocomplete="off" autocapitalize="off">
+      </label>
+      <label class="field">
+        <span>GitHubトークン（fine-grained PAT）</span>
+        <input id="backupToken" type="password" placeholder="github_pat_…" autocomplete="off">
+      </label>
+      <p class="note">トークンはこの端末の中（localStorage）にだけ保存され、コードやバックアップには含まれません。対象リポジトリをバックアップ用だけに絞り、権限は Contents: Read and write にしてください。</p>
+      <div class="row wrap">
+        <button id="saveBackupSettingsBtn" type="button" class="btn primary">設定を保存</button>
+        <button id="backupNowBtn" type="button" class="btn">今すぐバックアップ</button>
+        <button id="restoreBtn" type="button" class="btn">バックアップから復元</button>
+      </div>
+      <p id="backupStatus" class="note" role="status"></p>
+    </div>
+
+    <div class="card">
+      <h2>書き出し・読み込み（保険）</h2>
+      <p class="note">記録と写真を1つのファイルに書き出して保存できます。機種変更のときは、新しい端末で読み込んでください。</p>
+      <div class="row wrap">
+        <button id="exportBtn" type="button" class="btn">ファイルに書き出す</button>
+        <label class="btn file-btn">
+          ファイルから読み込む
+          <input id="importFile" type="file" accept="application/json,.json" hidden>
+        </label>
+      </div>
+      <p id="ioStatus" class="note" role="status"></p>
+    </div>
+
+    <div class="card">
+      <h2>このアプリについて</h2>
+      <div id="aboutBox" class="note"></div>
+    </div>
+  </section>
+</main>
+
+<nav class="tab-bar" aria-label="画面切り替え">
+  <button type="button" data-tab="today" class="tab-btn active"><span class="tab-icon">◐</span>今日</button>
+  <button type="button" data-tab="records" class="tab-btn"><span class="tab-icon">✎</span>記録</button>
+  <button type="button" data-tab="stats" class="tab-btn"><span class="tab-icon">▦</span>集計</button>
+  <button type="button" data-tab="learn" class="tab-btn"><span class="tab-icon">☰</span>学習</button>
+  <button type="button" data-tab="settings" class="tab-btn"><span class="tab-icon">⚙</span>設定</button>
+</nav>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="learn.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
