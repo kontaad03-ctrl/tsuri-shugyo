@@ -368,7 +368,9 @@ function computeAvgRange(days, note) {
 }
 /* 気象庁潮位表テキスト（固定長）の解析。
    1行 = 毎時潮位24件×3文字 + 年2桁月2桁日2桁 + 地点記号2文字
-         + 満潮（時刻4文字+潮位3文字）×4 + 干潮（同）×4。9999/999は欠測。 */
+         + 満潮（時刻4文字+潮位3文字）×4 + 干潮（同）×4。9999/999は欠測。
+   月・日・時・分はゼロ埋めではなく空白埋め（例: "26 1 1"、" 9 9"）なので、
+   数値化してからゼロ埋めし直す。 */
 function parseJmaTideText(text) {
   const days = [];
   for (const rawLine of text.split(/\r?\n/)) {
@@ -379,17 +381,21 @@ function parseJmaTideText(text) {
       const v = parseInt(line.slice(h * 3, h * 3 + 3), 10);
       hourly.push(Number.isNaN(v) ? null : v);
     }
-    const yy = line.slice(72, 74), mm = line.slice(74, 76), dd = line.slice(76, 78);
-    if (!/^\d{2}$/.test(yy) || !/^\d{2}$/.test(mm) || !/^\d{2}$/.test(dd)) continue;
+    const yy = line.slice(72, 74).trim(), mm = line.slice(74, 76).trim(), dd = line.slice(76, 78).trim();
+    if (!/^\d+$/.test(yy) || !/^\d+$/.test(mm) || !/^\d+$/.test(dd)) continue;
+    if (Number(mm) < 1 || Number(mm) > 12 || Number(dd) < 1 || Number(dd) > 31) continue;
     const year = 2000 + Number(yy);
-    const date = `${year}-${mm}-${dd}`;
+    const date = `${year}-${String(Number(mm)).padStart(2, "0")}-${String(Number(dd)).padStart(2, "0")}`;
     const parseExtremes = (start) => {
       const out = [];
       for (let i = 0; i < 4; i++) {
         const t = line.slice(start + i * 7, start + i * 7 + 4);
         const cm = parseInt(line.slice(start + i * 7 + 4, start + i * 7 + 7), 10);
-        if (!/^\d{4}$/.test(t) || t === "9999" || Number.isNaN(cm) || cm === 999) continue;
-        out.push({ time: `${Number(t.slice(0, 2))}:${t.slice(2, 4)}`, cm });
+        const hhRaw = t.slice(0, 2).trim(), miRaw = t.slice(2, 4).trim();
+        if (!/^\d+$/.test(hhRaw) || !/^\d+$/.test(miRaw) || t === "9999" || Number.isNaN(cm) || cm === 999) continue;
+        const hh = Number(hhRaw), mi = Number(miRaw);
+        if (hh > 23 || mi > 59) continue;
+        out.push({ time: `${hh}:${String(mi).padStart(2, "0")}`, cm });
       }
       return out.sort((a, b) => a.time.localeCompare(b.time, "ja", { numeric: true }));
     };

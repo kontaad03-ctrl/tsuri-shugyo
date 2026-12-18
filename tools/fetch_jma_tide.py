@@ -10,6 +10,7 @@
 出典: 気象庁 潮位表（公共データ利用規約第1.0版に基づき、出典を明記して利用）
 テキスト形式: 1行 = 毎時潮位24件×3文字 + 年2桁月2桁日2桁 + 地点記号2文字
               + 満潮(時刻4+潮位3)×4 + 干潮(同)×4。9999/999は欠測。
+              月・日・時・分はゼロ埋めではなく空白埋め（例: "26 1 1"、" 9 9"）。
 """
 import json
 import sys
@@ -28,7 +29,11 @@ def parse_extremes(line, start):
     for i in range(4):
         t = line[start + i * 7: start + i * 7 + 4]
         cm_raw = line[start + i * 7 + 4: start + i * 7 + 7]
+        # 時刻は時・分それぞれ空白埋め（例: 9時09分は " 9 9"）
         if len(t) < 4 or t == "9999":
+            continue
+        hh_raw, mi_raw = t[:2].strip(), t[2:4].strip()
+        if not (hh_raw.isdigit() and mi_raw.isdigit()):
             continue
         try:
             cm = int(cm_raw)
@@ -36,7 +41,10 @@ def parse_extremes(line, start):
             continue
         if cm == 999:
             continue
-        out.append({"time": f"{int(t[:2])}:{t[2:4]}", "cm": cm})
+        hh, mi = int(hh_raw), int(mi_raw)
+        if hh > 23 or mi > 59:
+            continue
+        out.append({"time": f"{hh}:{mi:02d}", "cm": cm})
     out.sort(key=lambda e: [int(x) for x in e["time"].split(":")])
     return out
 
@@ -53,10 +61,13 @@ def parse_jma_text(text):
                 hourly.append(int(line[h * 3: h * 3 + 3]))
             except ValueError:
                 hourly.append(None)
-        yy, mm, dd = line[72:74], line[74:76], line[76:78]
+        # 年月日は空白埋め（例: 2026年1月1日は "26 1 1"）。数値化してゼロ埋めし直す
+        yy, mm, dd = line[72:74].strip(), line[74:76].strip(), line[76:78].strip()
         if not (yy.isdigit() and mm.isdigit() and dd.isdigit()):
             continue
-        date = f"{2000 + int(yy)}-{mm}-{dd}"
+        if not (1 <= int(mm) <= 12 and 1 <= int(dd) <= 31):
+            continue
+        date = f"{2000 + int(yy)}-{int(mm):02d}-{int(dd):02d}"
         days[date] = {
             "hourly": hourly,
             "highs": parse_extremes(line, 80),
