@@ -193,7 +193,7 @@ async function fetchWeather(station) {
     `&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m` +
     `&forecast_days=7&timezone=Asia%2FTokyo&wind_speed_unit=ms`;
   const marUrl = `https://marine-api.open-meteo.com/v1/marine?latitude=${lat}&longitude=${lon}` +
-    `&hourly=wave_height,sea_surface_temperature&forecast_days=7&timezone=Asia%2FTokyo`;
+    `&hourly=wave_height,wave_direction,wave_period,sea_surface_temperature&forecast_days=7&timezone=Asia%2FTokyo`;
   let fc = null, mar = null;
   try { const r = await fetch(fcUrl); if (r.ok) fc = await r.json(); } catch {}
   try { const r = await fetch(marUrl); if (r.ok) mar = await r.json(); } catch {}
@@ -212,14 +212,16 @@ async function fetchMetNorway(station) {
     if (!res.ok) return null;
     const data = await res.json();
     const hourly = { time: [], temperature_2m: [], precipitation_probability: [],
-      weather_code: [], wind_speed_10m: [], wind_direction_10m: [], wind_gusts_10m: [] };
+      precipitation_amount: [], weather_code: [], wind_speed_10m: [],
+      wind_direction_10m: [], wind_gusts_10m: [] };
     for (const ts of data?.properties?.timeseries || []) {
       const jst = new Date(new Date(ts.time).getTime() + 9 * 3600 * 1000);
       hourly.time.push(`${jst.getUTCFullYear()}-${pad2(jst.getUTCMonth() + 1)}-${pad2(jst.getUTCDate())}T${pad2(jst.getUTCHours())}:00`);
       const d = ts.data?.instant?.details || {};
       hourly.temperature_2m.push(d.air_temperature ?? null);
       const amt = ts.data?.next_1_hours?.details?.precipitation_amount;
-      hourly.precipitation_probability.push(amt == null ? null : Math.min(100, amt * 60));
+      hourly.precipitation_probability.push(null);
+      hourly.precipitation_amount.push(amt ?? null);
       hourly.weather_code.push(null);
       hourly.wind_speed_10m.push(d.wind_speed ?? null);
       hourly.wind_direction_10m.push(d.wind_from_direction ?? null);
@@ -233,15 +235,33 @@ function summarizeWeather(fc, mar) {
   const get = (ds) => {
     if (!days.has(ds)) days.set(ds, {
       temps: [], windMax: null, windDirAtMax: null, gustMax: null,
-      precipMax: null, waveMax: null, ssts: [], codes: [],
+      precipMax: null, precipAmountMax: null, waveMax: null, ssts: [], codes: [],
+      hours: Array.from({ length: 24 }, () => null),
     });
     return days.get(ds);
+  };
+  const getHour = (t) => {
+    const ds = t.slice(0, 10), h = Number(t.slice(11, 13));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ds) || !(h >= 0 && h < 24)) return null;
+    const d = get(ds);
+    if (!d.hours[h]) d.hours[h] = { hour: h };
+    return d.hours[h];
   };
   const fh = fc?.hourly;
   if (fh?.time) fh.time.forEach((t, i) => {
     const d = get(t.slice(0, 10));
+    const hr = getHour(t);
     const temp = fh.temperature_2m?.[i];
     if (temp != null) d.temps.push(temp);
+    if (hr) {
+      hr.temp = temp ?? null;
+      hr.code = fh.weather_code?.[i] ?? null;
+      hr.wind = fh.wind_speed_10m?.[i] ?? null;
+      hr.windDir = fh.wind_direction_10m?.[i] ?? null;
+      hr.gust = fh.wind_gusts_10m?.[i] ?? null;
+      hr.precip = fh.precipitation_probability?.[i] ?? null;
+      hr.precipAmount = fh.precipitation_amount?.[i] ?? null;
+    }
     const wind = fh.wind_speed_10m?.[i];
     if (wind != null && (d.windMax == null || wind > d.windMax)) {
       d.windMax = wind;
@@ -251,6 +271,9 @@ function summarizeWeather(fc, mar) {
     if (gust != null) d.gustMax = Math.max(d.gustMax ?? 0, gust);
     const precip = fh.precipitation_probability?.[i];
     if (precip != null) d.precipMax = Math.max(d.precipMax ?? 0, precip);
+    const precipAmount = fh.precipitation_amount?.[i];
+    if (precipAmount != null)
+      d.precipAmountMax = Math.max(d.precipAmountMax ?? 0, precipAmount);
     const h = Number(t.slice(11, 13));
     const code = fh.weather_code?.[i];
     if (code != null && h >= 6 && h <= 18) d.codes.push(code);
@@ -258,10 +281,17 @@ function summarizeWeather(fc, mar) {
   const mh = mar?.hourly;
   if (mh?.time) mh.time.forEach((t, i) => {
     const d = get(t.slice(0, 10));
+    const hr = getHour(t);
     const wave = mh.wave_height?.[i];
     if (wave != null) d.waveMax = Math.max(d.waveMax ?? 0, wave);
     const sst = mh.sea_surface_temperature?.[i];
     if (sst != null) d.ssts.push(sst);
+    if (hr) {
+      hr.wave = wave ?? null;
+      hr.waveDir = mh.wave_direction?.[i] ?? null;
+      hr.wavePeriod = mh.wave_period?.[i] ?? null;
+      hr.sst = sst ?? null;
+    }
   });
   for (const d of days.values()) {
     d.tempMin = d.temps.length ? Math.min(...d.temps) : null;
@@ -275,12 +305,17 @@ function summarizeWeather(fc, mar) {
   }
   return days;
 }
+function dirNameArrow(deg) {
+  if (deg == null || Number.isNaN(deg)) return null;
+  const name = WIND_DIRS[Math.round(deg / 22.5) % 16];
+  const arrow = "↑↗→↘↓↙←↖"[Math.round(((deg + 180) % 360) / 45) % 8];
+  return { name, arrow };
+}
 function windText(w) {
   if (!w || w.windMax == null) return "—";
-  if (w.windDirAtMax == null) return `${w.windMax.toFixed(1)}m/s`;
-  const name = WIND_DIRS[Math.round(w.windDirAtMax / 22.5) % 16];
-  const arrow = "↑↗→↘↓↙←↖"[Math.round(((w.windDirAtMax + 180) % 360) / 45) % 8];
-  return `${name} ${w.windMax.toFixed(1)}m/s ${arrow}`;
+  const d = dirNameArrow(w.windDirAtMax);
+  if (!d) return `${w.windMax.toFixed(1)}m/s`;
+  return `${d.name} ${w.windMax.toFixed(1)}m/s ${d.arrow}`;
 }
 function safetyJudge(w) {
   if (!w) return null;
@@ -291,6 +326,73 @@ function safetyJudge(w) {
     return { level: "caution", text: "風・波が強めの予報です。風裏を選ぶ、短時間にするなど無理のない計画にしてください（目安）。" };
   return { level: "ok", text: "風・波は穏やかな予報です。ただし現地表示と最新の警報・注意報を優先してください。" };
 }
+const WEATHER_SHORT = {
+  0: "快晴", 1: "晴れ", 2: "晴曇", 3: "曇り", 45: "霧", 48: "霧",
+  51: "霧雨", 53: "霧雨", 55: "霧雨", 56: "霧雨", 57: "霧雨",
+  61: "小雨", 63: "雨", 65: "大雨", 66: "雨", 67: "雨",
+  71: "小雪", 73: "雪", 75: "大雪", 77: "雪粒",
+  80: "にわか雨", 81: "にわか雨", 82: "にわか雨",
+  85: "にわか雪", 86: "にわか雪", 95: "雷雨", 96: "雷雨", 99: "雷雨",
+};
+function fmtVal(v, digits, unit = "") {
+  return v == null || Number.isNaN(v) ? "—" : `${v.toFixed(digits)}${unit}`;
+}
+function hourlyWeatherHtml(w) {
+  const tideDay = tideDays.find((d) => d.date === selectedDate);
+  const now = new Date();
+  const isToday = selectedDate === dateStr(now);
+  const nowHour = now.getHours();
+  const isMet = weatherSource.startsWith("MET Norway");
+  const fetched = weatherFetchedAt
+    ? `${weatherFetchedAt.getMonth() + 1}/${weatherFetchedAt.getDate()} ${pad2(weatherFetchedAt.getHours())}:${pad2(weatherFetchedAt.getMinutes())}取得`
+    : "";
+  const cellCls = (h, extra = "") =>
+    `${isToday && h === nowHour ? " now-col" : ""}${h % 6 === 0 ? " major-col" : ""}${extra ? " " + extra : ""}`;
+  const levelCls = (v, caution, stop) =>
+    v == null ? "" : v >= stop ? " lv-stop" : v >= caution ? " lv-caution" : "";
+  const row = (label, values) =>
+    `<tr><th scope="row">${label}</th>${values.join("")}</tr>`;
+  const hours = Array.from({ length: 24 }, (_, h) => h);
+  const at = (h) => w.hours?.[h] || {};
+  const dirCell = (h, deg) => {
+    const d = dirNameArrow(deg);
+    return `<td class="${cellCls(h)}">${d ? `${esc(d.name)}<span class="dir-arrow">${d.arrow}</span>` : "—"}</td>`;
+  };
+  const numCell = (h, v, digits, unit, caution, stop) =>
+    `<td class="${cellCls(h, caution != null ? levelCls(v, caution, stop) : "")}">${fmtVal(v, digits, unit)}</td>`;
+  const hasWaveDetail = w.hours?.some((hr) => hr && (hr.waveDir != null || hr.wavePeriod != null));
+  return `
+  <div class="hourly-head">
+    <h3>時間ごとの予報</h3>
+    <span class="note">横スクロールできます</span>
+  </div>
+  <p class="note hourly-note">${esc(dateLabel(selectedDate))}・出典：${esc(weatherSource || "—")}${fetched ? `（${fetched}）` : ""}。風向き・波向きは来る向き、矢印は進む向きです。潮位は上の潮汐グラフと同じ時刻です。${isMet ? "予備データのため突風・波は表示されず、時間の間隔が粗い場合があります。" : ""}</p>
+  <div class="hourly-scroll" id="hourlyScroll" tabindex="0" aria-label="${esc(dateLabel(selectedDate))}の時間ごとの天気・風・波（横スクロールできます）">
+    <table class="hourly-table">
+      <thead><tr><th scope="col">時刻</th>${hours.map((h) =>
+        `<th scope="col" class="${cellCls(h)}">${h}時${isToday && h === nowHour ? `<span class="now-label">今</span>` : ""}</th>`).join("")}</tr></thead>
+      <tbody>
+        ${row("潮位", hours.map((h) => numCell(h, tideDay?.hourly?.[h] ?? null, 0, "cm")))}
+        ${row("天気", hours.map((h) => {
+          const code = at(h).code;
+          return `<td class="${cellCls(h)}" title="${code != null ? esc(WEATHER_CODES[code] || "") : ""}">${code != null ? esc(WEATHER_SHORT[code] || WEATHER_CODES[code] || "—") : "—"}</td>`;
+        }))}
+        ${row("気温", hours.map((h) => numCell(h, at(h).temp, 0, "℃")))}
+        ${row("風向き", hours.map((h) => dirCell(h, at(h).windDir)))}
+        ${row("風速", hours.map((h) => numCell(h, at(h).wind, 1, "", 7, 10)))}
+        ${row("突風", hours.map((h) => numCell(h, at(h).gust, 1, "", 12, 15)))}
+        ${isMet
+          ? row("降水量", hours.map((h) => numCell(h, at(h).precipAmount, 1, "mm")))
+          : row("降水確率", hours.map((h) => numCell(h, at(h).precip, 0, "%")))}
+        ${row("波高", hours.map((h) => numCell(h, at(h).wave, 1, "m", 1.0, 1.5)))}
+        ${hasWaveDetail ? row("波向き", hours.map((h) => dirCell(h, at(h).waveDir))) : ""}
+        ${hasWaveDetail ? row("波周期", hours.map((h) => numCell(h, at(h).wavePeriod, 0, "秒"))) : ""}
+        ${row("水温", hours.map((h) => numCell(h, at(h).sst, 1, "℃")))}
+      </tbody>
+    </table>
+  </div>
+  <p class="note hourly-unit">風速・突風の単位はm/s。色付きは目安で、風速7・突風12・波高1.0m以上が注意、風速10・突風15・波高1.5m以上が中止推奨の目安です。</p>`;
+}
 function renderWeather() {
   const w = weatherDays.get(selectedDate);
   const box = $("weatherBox");
@@ -299,6 +401,7 @@ function renderWeather() {
     $("safetyBox").innerHTML = "";
     return;
   }
+  const isMet = weatherSource.startsWith("MET Norway");
   const cell = (label, value, sub = "") =>
     `<div class="weather-cell"><div class="label">${label}</div><div class="value">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
   box.innerHTML = `<div class="weather-grid">
@@ -307,11 +410,20 @@ function renderWeather() {
     ${cell("風（最大）", windText(w), w.gustMax != null ? `突風 ${w.gustMax.toFixed(1)}m/s` : "")}
     ${cell("波高（最大）", w.waveMax != null ? `${w.waveMax.toFixed(1)}m` : "—")}
     ${cell("水温", w.sst != null ? `${w.sst.toFixed(1)}℃` : "—")}
-    ${cell("降水確率（最大）", w.precipMax != null ? `${Math.round(w.precipMax)}%` : "—")}
-  </div>`;
+    ${isMet
+      ? cell("降水量（最大）", w.precipAmountMax != null ? `${w.precipAmountMax.toFixed(1)}mm` : "—", "1時間あたり")
+      : cell("降水確率（最大）", w.precipMax != null ? `${Math.round(w.precipMax)}%` : "—")}
+  </div>${hourlyWeatherHtml(w)}`;
   const safety = safetyJudge(w);
   $("safetyBox").innerHTML = safety
     ? `<div class="safety ${safety.level}">${esc(safety.text)}</div>` : "";
+  // 今日は「今」の時刻が見える位置から始める
+  const scroller = $("hourlyScroll");
+  if (scroller && selectedDate === dateStr(new Date())) {
+    const hourW = 54, labelW = 74;
+    scroller.scrollLeft = Math.max(0,
+      labelW + new Date().getHours() * hourW - scroller.clientWidth / 3);
+  }
 }
 
 /* ---------- 潮汐 ----------
@@ -589,11 +701,12 @@ function renderTideSummary() {
   } else {
     avgBox.textContent = "";
   }
-  const fetched = tideFetchedAt
-    ? `取得 ${tideFetchedAt.getMonth() + 1}/${tideFetchedAt.getDate()} ${pad2(tideFetchedAt.getHours())}:${pad2(tideFetchedAt.getMinutes())}`
+  const fmtFetched = (d) => d
+    ? `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}取得`
     : "";
   $("conditionSource").innerHTML =
-    `${esc(tideSourceLabel)}<br>天気・風・波・水温：${esc(weatherSource || "—")}（予報値）。${fetched}` +
+    `${esc(tideSourceLabel)}${tideFetchedAt ? `（${fmtFetched(tideFetchedAt)}）` : ""}` +
+    `<br>天気・風・波・水温：${esc(weatherSource || "—")}（予報値${weatherFetchedAt ? `、${fmtFetched(weatherFetchedAt)}` : ""}）。` +
     `<br>安全注意：強風・高波時は中止を優先し、現地の立入禁止表示・警報注意報を最優先にしてください。ライフジャケット着用。`;
 }
 function renderTideChart() {
