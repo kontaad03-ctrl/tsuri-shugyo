@@ -1,0 +1,44 @@
+name: 潮汐データ更新（気象庁潮位表）
+
+# 年が替わる前後に翌年分を取り込む。手動実行も可能。
+on:
+  schedule:
+    - cron: "17 15 1 12 *"   # 毎年12月2日 00:17 JST ごろ（翌年分）
+    - cron: "17 15 28 12 *"  # 毎年12月29日 00:17 JST ごろ（念のため再取得）
+  workflow_dispatch:
+    inputs:
+      year:
+        description: "取得する年（空欄なら今年と翌年）"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 気象庁潮位表を取得してJSON化
+        run: |
+          if [ -n "${{ inputs.year }}" ]; then
+            python3 tools/fetch_jma_tide.py "${{ inputs.year }}"
+          else
+            python3 tools/fetch_jma_tide.py "$(date +%Y)"
+            python3 tools/fetch_jma_tide.py "$(( $(date +%Y) + 1 ))"
+          fi
+      - name: 変更があればコミット
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/jma
+          if git diff --cached --quiet; then
+            echo "変更なし"
+          else
+            git commit -m "潮汐データを更新（気象庁潮位表）"
+            git push
+          fi
