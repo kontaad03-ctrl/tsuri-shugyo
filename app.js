@@ -1085,6 +1085,31 @@ async function mergeSnapshot(snapshot) {
 function backupConfigured() {
   return settings.backupEnabled && settings.backupRepo && settings.backupToken;
 }
+/* 直近のバックアップ失敗の詳細（ステータス欄に残す）。成功で消える。 */
+let lastBackupError = "";
+function backupErrorGuidance(status) {
+  switch (status) {
+    case 401: return "トークンが無効です。有効期限と貼り付けミスを確認してください";
+    case 403: return "権限が不足しています。トークンの Contents 権限を Read and write にしてください";
+    case 404: return "リポジトリが見つかりません。リポジトリ名と、トークンの対象リポジトリ選択を確認してください";
+    case 409:
+    case 422: return "同時更新と競合しました。もう一度「今すぐバックアップ」を押してください";
+    default: return "トークンの権限・期限とリポジトリ名を確認してください";
+  }
+}
+async function githubHttpError(res) {
+  let message = "";
+  try { message = (await res.json())?.message || ""; } catch { /* 本文なし */ }
+  const err = new Error(`HTTP ${res.status}${message ? `: ${message}` : ""}`);
+  err.status = res.status;
+  err.githubMessage = message;
+  return err;
+}
+function describeBackupError(e) {
+  if (e && e.status)
+    return `バックアップに失敗しました（HTTP ${e.status}${e.githubMessage ? `: ${e.githubMessage}` : ""}）。${backupErrorGuidance(e.status)}`;
+  return "バックアップに失敗しました。通信状態を確認してください";
+}
 async function updateBackupBadge() {
   const badge = $("backupBadge");
   const queued = await dbGet("queue", "backup").catch(() => null);
@@ -1106,29 +1131,43 @@ async function updateBackupBadge() {
   if (status) {
     status.textContent = !settings.backupEnabled
       ? "自動バックアップは無効です。"
-      : queued
+      : lastBackupError
+        ? lastBackupError
+        : queued
         ? "送信待ちのバックアップがあります。オンラインになると自動で送ります。"
         : settings.lastBackupAt
           ? `最後のバックアップ：${new Date(settings.lastBackupAt).toLocaleString("ja-JP")}`
           : "まだバックアップしていません。";
   }
 }
-async function enqueueBackup() {
-  if (!settings.backupEnabled) { updateBackupBadge(); return; }
-  try {
+/* 送信の直列化:
+   - スナップショット作成〜キュー保存は enqueue チェーンで順番に
+   - 実際の送信は flush チェーンで1本ずつ。手動送信も同じ列に並ぶので、
+     自動送信と重なって同時PUTで競合することはない */
+let backupEnqueueChain = Promise.resolve();
+let backupFlushChain = Promise.resolve();
+function enqueueBackup() {
+  if (!settings.backupEnabled) { updateBackupBadge(); return Promise.resolve(); }
+  const task = backupEnqueueChain.then(async () => {
     const snapshot = await buildSnapshot();
     await dbPut("queue", {
       id: "backup", snapshot, createdAt: new Date().toISOString(),
     });
-  } catch (e) {
+  });
+  backupEnqueueChain = task.catch((e) => {
     console.error("バックアップ準備に失敗", e);
-  }
-  updateBackupBadge();
-  flushBackupQueue(false);
+  });
+  return task.then(() => {
+    updateBackupBadge();
+    flushBackupQueue(false);
+  }).catch(() => { updateBackupBadge(); });
 }
-let backupFlushing = false;
-async function flushBackupQueue(manual) {
-  if (backupFlushing) return;
+function flushBackupQueue(manual) {
+  const run = backupFlushChain.then(() => flushBackupOnce(manual));
+  backupFlushChain = run.catch(() => {});
+  return run;
+}
+async function flushBackupOnce(manual) {
   if (!settings.backupEnabled) {
     if (manual) toast("先に自動バックアップを有効にしてください");
     return;
@@ -1143,16 +1182,19 @@ async function flushBackupQueue(manual) {
     updateBackupBadge();
     return;
   }
-  const queued = await dbGet("queue", "backup").catch(() => null);
+  let queued = await dbGet("queue", "backup").catch(() => null);
   if (!queued) {
-    if (manual) {
-      await enqueueBackup();
+    if (!manual) { updateBackupBadge(); return; }
+    if (settings.lastBackupAt && !lastBackupError) {
+      /* 直前の自動送信で保存済み。手動分として成功を伝える */
+      toast("バックアップしました");
+      updateBackupBadge();
       return;
     }
-    updateBackupBadge();
-    return;
+    const snapshot = await buildSnapshot();
+    queued = { id: "backup", snapshot, createdAt: new Date().toISOString() };
+    await dbPut("queue", queued);
   }
-  backupFlushing = true;
   try {
     const repo = settings.backupRepo.replace(/^\/+|\/+$/g, "");
     const apiUrl = `https://api.github.com/repos/${repo}/contents/${BACKUP_PATH}`;
@@ -1161,30 +1203,43 @@ async function flushBackupQueue(manual) {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
     };
-    let sha = null;
-    const getRes = await fetch(apiUrl, { headers });
-    if (getRes.ok) sha = (await getRes.json()).sha || null;
-    else if (getRes.status !== 404) throw new Error(`HTTP ${getRes.status}`);
-    const body = {
-      message: `釣り修行バックアップ ${queued.snapshot.exportedAt}（記録${queued.snapshot.trips.length}件）`,
-      content: utf8ToBase64(JSON.stringify(queued.snapshot)),
+    const fetchSha = async () => {
+      const getRes = await fetch(apiUrl, { headers });
+      if (getRes.ok) return (await getRes.json()).sha || null;
+      if (getRes.status === 404) return null;
+      throw await githubHttpError(getRes);
     };
-    if (sha) body.sha = sha;
-    const putRes = await fetch(apiUrl, {
-      method: "PUT",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!putRes.ok) throw new Error(`HTTP ${putRes.status}`);
-    await dbDelete("queue", "backup");
+    const putBackup = async (sha) => {
+      const body = {
+        message: `釣り修行バックアップ ${queued.snapshot.exportedAt}（記録${queued.snapshot.trips.length}件）`,
+        content: utf8ToBase64(JSON.stringify(queued.snapshot)),
+      };
+      if (sha) body.sha = sha;
+      return fetch(apiUrl, {
+        method: "PUT",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    };
+    let putRes = await putBackup(await fetchSha());
+    if (putRes.status === 409 || putRes.status === 422) {
+      /* 同時更新でshaが古くなった可能性。取り直して1回だけ再試行 */
+      putRes = await putBackup(await fetchSha());
+    }
+    if (!putRes.ok) throw await githubHttpError(putRes);
+    /* 送信中に新しいスナップショットが積まれていたら消さない。
+       後続のflushがそれを送る */
+    const current = await dbGet("queue", "backup").catch(() => null);
+    if (current && current.createdAt === queued.createdAt)
+      await dbDelete("queue", "backup");
     settings.lastBackupAt = new Date().toISOString();
+    lastBackupError = "";
     if (manual) toast("バックアップしました");
   } catch (e) {
     console.error("バックアップ送信に失敗", e);
-    if (manual)
-      toast("バックアップに失敗しました。トークンの権限・期限とリポジトリ名を確認してください");
+    lastBackupError = describeBackupError(e);
+    if (manual) toast(lastBackupError);
   } finally {
-    backupFlushing = false;
     updateBackupBadge();
   }
 }
@@ -1205,7 +1260,7 @@ async function restoreFromBackup() {
         "X-GitHub-Api-Version": "2022-11-28",
       } });
     if (res.status === 404) { toast("バックアップがまだありません"); return; }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw await githubHttpError(res);
     const data = await res.json();
     const snapshot = JSON.parse(base64ToUtf8(data.content || ""));
     const result = await mergeSnapshot(snapshot);
@@ -1213,7 +1268,9 @@ async function restoreFromBackup() {
     enqueueBackup();
   } catch (e) {
     console.error("復元に失敗", e);
-    toast("復元に失敗しました。設定と接続を確認してください");
+    toast(e && e.status
+      ? `復元に失敗しました（HTTP ${e.status}${e.githubMessage ? `: ${e.githubMessage}` : ""}）。${backupErrorGuidance(e.status)}`
+      : "復元に失敗しました。通信状態を確認してください");
   }
 }
 async function exportToFile() {
@@ -1259,7 +1316,7 @@ function bindSettingsUi() {
     settings.backupRepo = $("backupRepo").value.trim();
     settings.backupToken = $("backupToken").value.trim();
     await enqueueBackup();
-    flushBackupQueue(true);
+    await flushBackupQueue(true);
   });
   $("restoreBtn").addEventListener("click", () => {
     settings.backupRepo = $("backupRepo").value.trim();

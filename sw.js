@@ -1,8 +1,8 @@
 // 釣り修行 PWA service worker
 // 画面・データ: ネットワーク優先（古い版が残る問題の対策）、オフライン時はキャッシュ
 // 外部API（天気・潮汐）: ネットワーク優先、失敗時は前回取得分
-const SHELL_CACHE = "tsuri-shugyo-shell-v2";
-const API_CACHE = "tsuri-shugyo-api-v2";
+const SHELL_CACHE = "tsuri-shugyo-shell-v3";
+const API_CACHE = "tsuri-shugyo-api-v3";
 const SHELL = [
   "./", "./index.html", "./style.css", "./app.js", "./learn.js",
   "./manifest.json", "./icons/icon.svg", "./data/tide-stations.json"
